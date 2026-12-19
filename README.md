@@ -63,12 +63,12 @@ git clone https://github.com/OWASP/PwnzzAI.git
 cd PwnzzAI
 ```
 
-#### Optional: configure a cloud model (OpenAI / Gemini / Claude)
+#### Optional: configure a cloud model
 
-The labs run on a free local model out of the box. To also use the **cloud model** tabs (OpenAI / Gemini / Claude), you need **two** things — an API key **and** a model name:
+The labs run on a free local model out of the box. To also use the **cloud model** tabs, you need **two** things — an API key **and** a model name:
 
 - **API key** — can be entered at runtime via the in-app *Lab Setup* page, **or** set in `.env` (`OPENAI_API_KEY=...`). The key from Lab Setup takes precedence.
-- **Model name** — has **no UI**; it must come from `.env`. There is no default in code, so calls fail with `LLM Provider NOT provided` if it is unset.
+- **Model name** — set it in `.env` or use the model picker for OpenRouter and OpenCode Go. The app does not select a cloud model automatically.
 
 Create `.env` from the template and uncomment the model line:
 
@@ -80,6 +80,21 @@ cp .env.example .env
 ```
 
 Restart the app after editing `.env`. For a full provider/model walkthrough, see [Workshop hosts: choosing OpenAI, Claude, Gemini, or other cloud models](docs/workshop-cloud-llm-setup.md).
+
+#### OpenRouter and OpenCode Go
+
+Choose one cloud provider in `.env` and leave `LITELLM_MODEL` unset.
+
+| `MODEL_PROVIDER` | API key | Optional model ID |
+|---|---|---|
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` |
+| `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` |
+
+Restart the app. In **Lab Setup**, enter your key or use the configured key, click **Fetch Models**, choose a chat model and click **Save Settings**. The session selection overrides the model for all cloud labs. Use the exact ID returned by the provider, including any publisher prefix or `:free` suffix.
+
+[OpenRouter](https://openrouter.ai/openapi.json) filters the list by account settings. Try `OPENROUTER_MODEL=openrouter/free` for [free routing](https://openrouter.ai/openrouter/free). [OpenCode Go](https://opencode.ai/docs/go/) is a subscription and returns a catalog that may include models your account cannot use. Both lists can include models without chat or tool support. Check pricing before running a lab.
+
+To list models without changing the active provider, send a JSON POST to `/cloud-models` with `{"provider": "openrouter"}` or `{"provider": "opencode-go"}`. The endpoint accepts an optional `api_key` and uses the existing key preference settings. Only configure server keys on a trusted instance.
 
 ### Option 1: Docker (PwnzzAI + Ollama)
 

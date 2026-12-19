@@ -22,6 +22,11 @@ from application.model import User, Pizza, Comment, Order, RoutingFlag
 # would otherwise pull LITELLM_* / LAB_CLOUD_* from the repo-root .env into tests.
 for _k in (
     'LITELLM_MODEL',
+    'MODEL_PROVIDER',
+    'OPENROUTER_MODEL',
+    'OPENROUTER_API_KEY',
+    'OPENCODE_GO_MODEL',
+    'OPENCODE_GO_API_KEY',
     'GEMINI_MODEL',
     'LAB_CLOUD_LLM_MODEL',
     'LAB_CLOUD_LLM_MODEL_EXCESSIVE_AGENCY',

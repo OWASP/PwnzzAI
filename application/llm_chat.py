@@ -5,8 +5,47 @@ from __future__ import annotations
 from typing import Any, List, Optional
 
 import litellm
+import requests
 
-from application.provider_config import MODEL_TIMEOUT_SECONDS, resolved_litellm_model
+from application.provider_config import (
+    CLOUD_CATALOGS,
+    MODEL_TIMEOUT_SECONDS,
+    catalog_provider,
+    resolved_litellm_model,
+)
+
+
+def fetch_cloud_models(provider: str, api_key: str) -> List[str]:
+    """Fetch the provider's catalog without sending the key to redirect targets."""
+    response = requests.get(
+        CLOUD_CATALOGS[provider]["models_url"],
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=MODEL_TIMEOUT_SECONDS,
+        allow_redirects=False,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("Invalid model list")
+    return sorted({
+        item["id"].strip()
+        for item in payload["data"]
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+    })
+
+
+def _completion(**kwargs):
+    """Use the OpenAI-compatible endpoint for the configured catalog only."""
+    provider = catalog_provider()
+    prefix, _, model_id = kwargs["model"].partition("/")
+    if provider or prefix in CLOUD_CATALOGS:
+        if not provider or prefix != provider or not model_id:
+            raise ValueError("Select a model for the configured provider in Lab Setup.")
+        if not kwargs.get("api_key"):
+            raise ValueError("Missing API key")
+        kwargs["model"] = f"openai/{model_id}"
+        kwargs["api_base"] = CLOUD_CATALOGS[provider]["api_base"]
+    return litellm.completion(**kwargs)
 
 
 def normalize_litellm_model(model: Optional[str]) -> str:
@@ -49,7 +88,7 @@ def chat_completion(
     if max_tokens is not None:
         kwargs["max_tokens"] = max_tokens
     try:
-        response = litellm.completion(**kwargs)
+        response = _completion(**kwargs)
         return _assistant_text(response)
     except Exception as e:
         err = str(e).lower()
@@ -76,7 +115,7 @@ def completion_with_tools(
         "timeout": MODEL_TIMEOUT_SECONDS,
         "api_key": api_key,
     }
-    return litellm.completion(**kwargs)
+    return _completion(**kwargs)
 
 
 def completion_followup(messages: List[dict], *, api_key: str, model: Optional[str] = None) -> Any:
@@ -86,7 +125,7 @@ def completion_followup(messages: List[dict], *, api_key: str, model: Optional[s
         "timeout": MODEL_TIMEOUT_SECONDS,
         "api_key": api_key,
     }
-    return litellm.completion(**kwargs)
+    return _completion(**kwargs)
 
 
 def format_tool_error(e: Exception) -> str:

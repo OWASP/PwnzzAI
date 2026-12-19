@@ -1,6 +1,26 @@
 import os
 from typing import Any, Dict, Optional
 
+from flask import has_request_context, session
+
+
+CLOUD_CATALOGS = {
+    "openrouter": {
+        "name": "OpenRouter",
+        "env": "OPENROUTER",
+        "models_url": "https://openrouter.ai/api/v1/models/user?output_modalities=all",
+        "api_base": "https://openrouter.ai/api/v1",
+        "docs_url": "https://openrouter.ai/settings/keys",
+    },
+    "opencode-go": {
+        "name": "OpenCode Go",
+        "env": "OPENCODE_GO",
+        "models_url": "https://opencode.ai/inference/go/v1/models",
+        "api_base": "https://opencode.ai/inference/go/openai/v1",
+        "docs_url": "https://opencode.ai/docs/go/",
+    },
+}
+
 
 def _get_bool(name: str, default: bool) -> bool:
     value = os.environ.get(name)
@@ -50,6 +70,23 @@ def _model_provider() -> str:
     return os.environ.get("MODEL_PROVIDER", MODEL_PROVIDER).strip().lower()
 
 
+def catalog_provider() -> str:
+    """An explicit LiteLLM route takes precedence over MODEL_PROVIDER."""
+    route = _litellm_model_env()
+    prefix = _litellm_route_prefix(route) if route else _model_provider()
+    return prefix if prefix in CLOUD_CATALOGS else ""
+
+
+def catalog_model_id(provider: str) -> str:
+    """Keep the original id, including any publisher prefix or :free suffix."""
+    if has_request_context() and session.get(f"{provider}_model"):
+        return session[f"{provider}_model"]
+    route = _litellm_model_env()
+    if route.startswith(f"{provider}/"):
+        return route.split("/", 1)[1]
+    return _env_strip(CLOUD_CATALOGS[provider]["env"] + "_MODEL")
+
+
 def _cloud_model_fallback(openai_value: str) -> str:
     """
     Choose between GEMINI_MODEL and OPENAI_MODEL when no explicit route is configured.
@@ -69,10 +106,13 @@ def _llm_ui_str(name: str) -> str:
 def lab_cloud_llm_model_default() -> str:
     """
     Model id for most cloud LLM lab demos (DPI, insecure plugin, RAG, DoS, order access, etc.).
+    Catalog providers use the selected model for all labs. Otherwise:
     Resolution order: LAB_CLOUD_LLM_MODEL, then GEMINI_MODEL (as gemini/...), then OPENAI_MODEL
     (bare; llm_chat prefixes openai/). MODEL_PROVIDER=openai puts OPENAI_MODEL ahead of
     GEMINI_MODEL. No hardcoded default model in code.
     """
+    if catalog_provider():
+        return resolved_litellm_model()
     raw = _env_strip("LAB_CLOUD_LLM_MODEL")
     if raw:
         return raw
@@ -82,10 +122,13 @@ def lab_cloud_llm_model_default() -> str:
 def lab_cloud_llm_model_excessive_agency() -> str:
     """
     Model id for the excessive-agency cloud demo only.
+    Catalog providers use the selected model for all labs. Otherwise:
     Resolution order: LAB_CLOUD_LLM_MODEL_EXCESSIVE_AGENCY, LAB_CLOUD_LLM_MODEL,
     GEMINI_MODEL route, OPENAI_MODEL bare (OpenAI first when MODEL_PROVIDER=openai).
     No hardcoded default in code.
     """
+    if catalog_provider():
+        return resolved_litellm_model()
     raw = _env_strip("LAB_CLOUD_LLM_MODEL_EXCESSIVE_AGENCY")
     if raw:
         return raw
@@ -96,8 +139,15 @@ def lab_cloud_llm_model_excessive_agency() -> str:
 
 
 def get_openai_api_key(session_obj) -> str:
-    session_key = (session_obj.get("openai_api_key", "") if session_obj else "").strip()
-    env_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    """Return the active cloud key for the existing OpenAI-style lab routes."""
+    return get_cloud_api_key(session_obj, catalog_provider())
+
+
+def get_cloud_api_key(session_obj, provider: str, submitted_key: str = "") -> str:
+    key_name = f"{provider}_api_key" if provider else "openai_api_key"
+    env_prefix = CLOUD_CATALOGS[provider]["env"] if provider else "OPENAI"
+    session_key = submitted_key or (session_obj.get(key_name, "") if session_obj else "").strip()
+    env_key = _env_strip(f"{env_prefix}_API_KEY")
 
     if PREFER_SESSION_OPENAI_KEY and session_key:
         return session_key
@@ -111,10 +161,15 @@ def get_openai_api_key(session_obj) -> str:
 def resolved_litellm_model() -> str:
     """
     LiteLLM route for Lab Setup UI and normalize_litellm_model fallback.
-    Order: LITELLM_MODEL (full route), else GEMINI_MODEL → gemini/..., else OPENAI_MODEL → openai/...
+    Catalog providers use a session selection, then an explicit route or provider model.
+    Order for other providers: LITELLM_MODEL (full route), else GEMINI_MODEL → gemini/..., else OPENAI_MODEL → openai/...
     MODEL_PROVIDER=openai moves OPENAI_MODEL ahead of GEMINI_MODEL.
     No default model id in code; returns \"\" if unset (configure via environment).
     """
+    provider = catalog_provider()
+    if provider:
+        model = catalog_model_id(provider)
+        return f"{provider}/{model}" if model else ""
     raw = _litellm_model_env()
     if raw:
         return raw
@@ -130,13 +185,26 @@ def _litellm_route_prefix(model: str) -> str:
 
 def api_response_model_type() -> str:
     """Slug for JSON model_type for configured cloud LLM; keep 'openai' when backend is OpenAI."""
-    prefix = _litellm_route_prefix(resolved_litellm_model())
-    if prefix == "openai":
-        return "openai"
-    return prefix
+    return catalog_provider() or _litellm_route_prefix(resolved_litellm_model())
 
 
 def _ui_defaults_for_prefix(prefix: str) -> Dict[str, str]:
+    if prefix in CLOUD_CATALOGS:
+        catalog = CLOUD_CATALOGS[prefix]
+        name = catalog["name"]
+        return {
+            "provider_name": name,
+            "key_label": f"{name} API Key:",
+            "key_placeholder": f"Enter your {name} API key",
+            "docs_url": catalog["docs_url"],
+            "docs_anchor": name,
+            "lab_heading": f"Option 1: {name} API",
+            "lab_description": (
+                f"Use a chat model through {name}. Access and charges depend on your "
+                "account and the selected model."
+            ),
+            "save_success_followup": "You can now use cloud LLM features across the labs.",
+        }
     if prefix == "openai":
         return {
             "provider_name": "OpenAI",
@@ -209,11 +277,14 @@ def _ui_defaults_for_prefix(prefix: str) -> Dict[str, str]:
 def llm_ui_snapshot() -> Dict[str, Any]:
     """User-facing strings for templates and JSON; respects LLM_UI_* env overrides."""
     model = resolved_litellm_model()
-    prefix = _litellm_route_prefix(model)
+    prefix = api_response_model_type()
     d = _ui_defaults_for_prefix(prefix)
     provider = _llm_ui_str("LLM_UI_PROVIDER_NAME") or d["provider_name"]
     return {
         "resolved_model": model,
+        "provider_prefix": prefix,
+        "has_model_catalog": prefix in CLOUD_CATALOGS,
+        "catalog_model": catalog_model_id(prefix) if prefix in CLOUD_CATALOGS else "",
         "provider_name": provider,
         "key_label": _llm_ui_str("LLM_UI_KEY_LABEL") or d["key_label"],
         "key_placeholder": _llm_ui_str("LLM_UI_KEY_PLACEHOLDER") or d["key_placeholder"],
@@ -264,7 +335,7 @@ def cloud_provider_prefix(provider_hint: Optional[str] = None, model_hint: Optio
     model_hint examples: openai/gpt-4o-mini, gemini/gemini-2.0-flash
     """
     p = (provider_hint or "").strip().lower()
-    if p in {"openai", "gemini", "vertex_ai", "vertex_ai_beta"}:
+    if p in CLOUD_CATALOGS or p in {"openai", "gemini", "vertex_ai", "vertex_ai_beta"}:
         return p
     if p in {"google", "google_ai_studio"}:
         return "gemini"
@@ -273,7 +344,7 @@ def cloud_provider_prefix(provider_hint: Optional[str] = None, model_hint: Optio
     if "/" in m:
         return _litellm_route_prefix(m)
 
-    return _litellm_route_prefix(resolved_litellm_model())
+    return api_response_model_type()
 
 
 def cloud_api_key_valid(
@@ -295,6 +366,9 @@ def cloud_api_key_valid(
 def resolve_provider(preferred: Optional[str] = None, has_openai_key: bool = False) -> str:
     requested = (preferred or MODEL_PROVIDER).strip().lower()
 
+    provider = catalog_provider()
+    if provider and requested in {"auto", "openai", provider}:
+        return provider
     if requested in {"ollama", "openai"}:
         return requested
 
@@ -314,6 +388,8 @@ def provider_snapshot() -> dict:
         "ollama_host": OLLAMA_HOST,
         "ollama_model": OLLAMA_MODEL,
         "openai_model": openai_model_bare(),
+        "openrouter_model": _env_strip("OPENROUTER_MODEL"),
+        "opencode_go_model": _env_strip("OPENCODE_GO_MODEL"),
         "model_timeout_seconds": MODEL_TIMEOUT_SECONDS,
         "allow_preconfigured_openai_key": ALLOW_PRECONFIGURED_OPENAI_KEY,
         "prefer_session_openai_key": PREFER_SESSION_OPENAI_KEY,
