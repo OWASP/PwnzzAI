@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 import requests
+from flask import Flask, session
 
 from application import llm_chat, provider_config
 
@@ -42,6 +43,10 @@ def test_catalog_completion_routes(catalog, monkeypatch):
     llm_chat.completion_followup([], api_key="session-key")
     assert completion.call_count == 3
     for call in completion.call_args_list:
+        if catalog == "openrouter":
+            assert "extra_headers" not in call.kwargs
+        else:
+            assert call.kwargs["extra_headers"]["x-opencode-session"]
         assert call.kwargs["model"] == "openai/vendor/model:free"
         assert call.kwargs["api_key"] == "session-key"
         assert call.kwargs["api_base"] == {
@@ -115,3 +120,67 @@ def test_catalog_without_default_model(catalog, monkeypatch):
     monkeypatch.setattr(llm_chat.litellm, "completion", completion)
     assert "Lab Setup" in llm_chat.chat_completion([], api_key="server-key")
     completion.assert_not_called()
+
+
+def test_catalog_connection_error(catalog, monkeypatch):
+    import socket
+
+    def fail(**kwargs):
+        raise RuntimeError("Connection error. private-key") from socket.gaierror("lookup failed")
+
+    monkeypatch.setattr(llm_chat.litellm, "completion", fail)
+    result = llm_chat.chat_completion([], api_key="private-key")
+    assert provider_config.CLOUD_CATALOGS[catalog]["name"] in result
+    assert "DNS" in result
+    assert "private-key" not in result
+
+
+@pytest.mark.parametrize("error, expected", [
+    (requests.ConnectionError("Failed to resolve host private-key"), "DNS"),
+    (requests.exceptions.SSLError("private-key"), "TLS"),
+    (requests.exceptions.ProxyError("private-key"), "proxy"),
+    (requests.ConnectionError("Network is unreachable"), "network route"),
+    (requests.HTTPError("private-key", response=Mock(status_code=503)), "HTTP 503"),
+    (ValueError("private-key"), "invalid model list"),
+])
+def test_model_list_errors(client, catalog, monkeypatch, error, expected):
+    monkeypatch.setattr(requests, "get", Mock(side_effect=error))
+    response = client.post("/cloud-models", json={"provider": catalog})
+    assert response.status_code == 502
+    assert expected in response.get_json()["error"]
+    assert b"private-key" not in response.data
+
+
+def test_opencode_go_session_headers(monkeypatch):
+    monkeypatch.setenv("MODEL_PROVIDER", "opencode-go")
+    for name in ("LITELLM_MODEL", "OPENCODE_GO_API_KEY", "OPENCODE_GO_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+    app = Flask(__name__)
+    app.secret_key = "test"
+    completion = Mock(return_value=SimpleNamespace(choices=[]))
+    monkeypatch.setattr(llm_chat.litellm, "completion", completion)
+
+    def chat():
+        session["opencode-go_model"] = "deepseek"
+        session["opencode-go_api_key"] = "session-key"
+        key = provider_config.get_openai_api_key(session)
+        llm_chat.chat_completion([], api_key=key)
+        llm_chat.completion_with_tools([], api_key=key, tools=[])
+        llm_chat.completion_followup([], api_key=key)
+        return "ok"
+
+    app.add_url_rule("/pizza", "pizza", chat)
+    app.add_url_rule("/support", "support", chat)
+    client = app.test_client()
+    for browser, path in [(client, "/pizza"), (client, "/pizza"), (client, "/support"),
+                          (app.test_client(), "/pizza")]:
+        assert browser.get(path).status_code == 200
+
+    headers = [call.kwargs["extra_headers"] for call in completion.call_args_list]
+    assert len(headers) == 12
+    assert all(header["User-Agent"] == "PwnzzAI" for header in headers)
+    ids = [header["x-opencode-session"] for header in headers]
+    assert ids[:6] == [ids[0]] * 6
+    assert len(set(ids)) == 3
+    assert all(value and "session-key" not in value for value in ids)

@@ -1122,7 +1122,7 @@ def glossary():
 @application.app.route('/cloud-models', methods=['POST'])
 def cloud_models():
     """List model ids for Lab Setup without saving the submitted key."""
-    from application.llm_chat import fetch_cloud_models
+    from application.llm_chat import cloud_connection_error, fetch_cloud_models
 
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict) or not isinstance(data.get('api_key', ''), str):
@@ -1139,11 +1139,18 @@ def cloud_models():
     except requests.Timeout:
         return jsonify({'error': 'Timed out fetching models.'}), 504
     except requests.HTTPError as e:
-        if e.response is not None and e.response.status_code in (401, 403):
+        status = e.response.status_code if e.response is not None else None
+        if status in (401, 403):
             return jsonify({'error': 'Check your API key and account access.'}), 403
-    except (requests.RequestException, ValueError):
-        pass
-    return jsonify({'error': 'Could not fetch models. Please try again later.'}), 502
+        if status == 429:
+            return jsonify({'error': 'Model request rate limit reached. Try again later.'}), 429
+        name = CLOUD_CATALOGS[provider]['name']
+        return jsonify({'error': f'{name} model request failed (HTTP {status}).'}), 502
+    except ValueError:
+        return jsonify({'error': 'The provider returned an invalid model list.'}), 502
+    except requests.RequestException as e:
+        message = cloud_connection_error(provider, e) or 'Could not reach the model catalog.'
+        return jsonify({'error': message}), 502
 
 
 @application.app.route('/save-openai-api-key', methods=['POST'])
