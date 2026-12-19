@@ -243,7 +243,21 @@
                                     <label for="openai-api-key">{{ llm_ui.key_label }}</label>
                                     <div class="api-key-input">
                                         <input type="password" id="openai-api-key" placeholder="{{ llm_ui.key_placeholder }}" class="form-control">
+                                        {% if llm_ui.has_model_catalog %}
+                                        <button id="fetch-cloud-models" class="btn">Fetch Models</button>
+                                    </div>
+                                    <label for="cloud-model">Chat model</label>
+                                    <div class="api-key-input">
+                                        <select id="cloud-model" class="form-control">
+                                            <option value="">Select a model</option>
+                                            {% if llm_ui.catalog_model %}
+                                            <option selected value="{{ llm_ui.catalog_model }}">{{ llm_ui.catalog_model }}</option>
+                                            {% endif %}
+                                        </select>
+                                        <button id="save-api-key" class="btn">Save Settings</button>
+                                        {% else %}
                                         <button id="save-api-key" class="btn">Save API Key</button>
+                                        {% endif %}
                                     </div>
                                     <div id="api-key-status" class="status-message"></div>
                                     <p class="help-text">
@@ -430,11 +444,42 @@
         });
         
         // Lab Setup JavaScript
+        const cloudModel = document.getElementById('cloud-model');
+        document.getElementById('fetch-cloud-models')?.addEventListener('click', async function() {
+            const statusDiv = document.getElementById('api-key-status');
+            const apiKey = document.getElementById('openai-api-key').value.trim();
+            this.disabled = true;
+            statusDiv.className = 'status-message';
+            statusDiv.textContent = 'Fetching models...';
+            try {
+                const response = await fetch('/cloud-models', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ provider: LLM_UI.provider_prefix, api_key: apiKey }),
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Could not fetch models.');
+                const selected = cloudModel.value;
+                cloudModel.replaceChildren(new Option('Select a model', ''));
+                data.models.forEach(model => cloudModel.add(new Option(model, model)));
+                if (data.models.includes(selected)) cloudModel.value = selected;
+                statusDiv.className = 'status-message status-success';
+                statusDiv.textContent = data.models.length
+                    ? 'Choose a model that supports chat and save your settings. Charges may apply.'
+                    : 'No models available.';
+            } catch (error) {
+                statusDiv.className = 'status-message status-error';
+                statusDiv.textContent = error.message;
+            } finally {
+                this.disabled = false;
+            }
+        });
+
         document.getElementById('save-api-key').addEventListener('click', async function() {
             const apiKey = document.getElementById('openai-api-key').value.trim();
             const statusDiv = document.getElementById('api-key-status');
             
-            if (!apiKey) {
+            if (!apiKey && !cloudModel) {
                 statusDiv.className = 'status-message status-error';
                 statusDiv.textContent = 'Please enter an API key.';
                 return;
@@ -448,8 +493,8 @@
                     },
                     body: JSON.stringify({
                         api_key: apiKey,
-                        provider: (LLM_UI.provider_name || '').toLowerCase(),
-                        model: LLM_UI.resolved_model || '',
+                        provider: LLM_UI.provider_prefix,
+                        model: cloudModel ? cloudModel.value : LLM_UI.resolved_model || '',
                     }),
                 });
                 
@@ -457,7 +502,7 @@
                 
                 if (data.success) {
                     statusDiv.className = 'status-message status-success';
-                    statusDiv.textContent = `API key saved for ${data.provider_name || LLM_UI.provider_name}! ` + LLM_UI.save_success_followup;
+                    statusDiv.textContent = cloudModel ? `Settings saved for ${data.provider_name}.` : `API key saved for ${data.provider_name || LLM_UI.provider_name}! ` + LLM_UI.save_success_followup;
                     document.getElementById('openai-api-key').value = '';
                 } else {
                     statusDiv.className = 'status-message status-error';

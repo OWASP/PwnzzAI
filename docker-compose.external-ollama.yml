@@ -10,6 +10,11 @@ services:
       - ./instance:/app/instance
     restart: unless-stopped
     environment:
+      - MODEL_PROVIDER=${MODEL_PROVIDER:-auto}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
+      - OPENCODE_GO_API_KEY=${OPENCODE_GO_API_KEY:-}
+      - OPENCODE_GO_MODEL=${OPENCODE_GO_MODEL:-}
       - FLASK_APP=main.py
       - FLASK_ENV=development
       - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}

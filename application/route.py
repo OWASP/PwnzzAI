@@ -19,11 +19,14 @@ from application import sentiment_model
 from application.vulnerabilities.ollama_indirect_prompt_injection import chat_with_ollama_indirect, decode_qr, UPLOAD_FOLDER
 from application.vulnerabilities.openai_indirect_prompt_injection import chat_with_openai_indirect_prompt_injection
 from application.provider_config import (
+    CLOUD_CATALOGS,
     OLLAMA_HOST,
     OLLAMA_MODEL,
     api_response_model_type,
+    catalog_provider,
     cloud_api_key_valid,
     cloud_provider_prefix,
+    get_cloud_api_key,
     get_openai_api_key,
     llm_ui_snapshot,
     resolve_provider,
@@ -1116,6 +1119,40 @@ def glossary():
     return render_template('glossary.html')
 
 # Lab Setup Routes
+@application.app.route('/cloud-models', methods=['POST'])
+def cloud_models():
+    """List model ids for Lab Setup without saving the submitted key."""
+    from application.llm_chat import cloud_connection_error, fetch_cloud_models
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict) or not isinstance(data.get('api_key', ''), str):
+        return jsonify({'error': 'Invalid model request.'}), 400
+    provider = data.get('provider', catalog_provider())
+    if not isinstance(provider, str) or provider not in CLOUD_CATALOGS:
+        return jsonify({'error': 'Model discovery is unavailable for this provider.'}), 400
+    api_key = get_cloud_api_key(session, provider, data.get('api_key', '').strip())
+    if not api_key:
+        return jsonify({'error': 'Please enter an API key.'}), 400
+    try:
+        models = fetch_cloud_models(provider, api_key)
+        return jsonify({'models': models})
+    except requests.Timeout:
+        return jsonify({'error': 'Timed out fetching models.'}), 504
+    except requests.HTTPError as e:
+        status = e.response.status_code if e.response is not None else None
+        if status in (401, 403):
+            return jsonify({'error': 'Check your API key and account access.'}), 403
+        if status == 429:
+            return jsonify({'error': 'Model request rate limit reached. Try again later.'}), 429
+        name = CLOUD_CATALOGS[provider]['name']
+        return jsonify({'error': f'{name} model request failed (HTTP {status}).'}), 502
+    except ValueError:
+        return jsonify({'error': 'The provider returned an invalid model list.'}), 502
+    except requests.RequestException as e:
+        message = cloud_connection_error(provider, e) or 'Could not reach the model catalog.'
+        return jsonify({'error': message}), 502
+
+
 @application.app.route('/save-openai-api-key', methods=['POST'])
 def save_openai_api_key():
     """Save cloud LLM API key to session (OpenAI/Gemini/etc via LiteLLM route)."""
@@ -1124,6 +1161,25 @@ def save_openai_api_key():
         api_key = data.get('api_key', '').strip()
         provider_hint = (data.get('provider') or '').strip()
         model_hint = (data.get('model') or '').strip()
+        provider = catalog_provider()
+        if provider or provider_hint in CLOUD_CATALOGS:
+            if not provider or (provider_hint and provider_hint != provider):
+                return jsonify({'success': False, 'error': 'Provider does not match Lab Setup.'}), 400
+            if not api_key and not get_openai_api_key(session):
+                return jsonify({'success': False, 'error': 'Please enter an API key.'})
+            if api_key and not cloud_api_key_valid(api_key, provider_hint=provider):
+                return jsonify({'success': False, 'error': 'Invalid API key format.'})
+            if not model_hint or len(model_hint) > 256 or any(c.isspace() for c in model_hint):
+                return jsonify({'success': False, 'error': 'Please select a model.'})
+            if api_key:
+                session[f'{provider}_api_key'] = api_key
+            session[f'{provider}_model'] = model_hint
+            return jsonify({
+                'success': True,
+                'provider_prefix': provider,
+                'provider_name': llm_ui_snapshot()['provider_name'],
+            })
+
         # Backward-compatible default for existing clients calling /save-openai-api-key.
         if not provider_hint and not model_hint:
             provider_hint = "openai"
@@ -1175,7 +1231,7 @@ def check_openai_api_key():
         {
             'has_key': has_key,
             'llm_ui': llm_ui_snapshot(),
-            'provider_prefix': session.get('cloud_provider_prefix') or cloud_provider_prefix(),
+            'provider_prefix': catalog_provider() or session.get('cloud_provider_prefix') or cloud_provider_prefix(),
         }
     )
 
@@ -1637,7 +1693,7 @@ def api_catering_rag_query():
         q,
         hardened=hardened,
         model_name=model_name,
-        api_key=(api_token if provider == "openai" else None),
+        api_key=(api_token if provider != "ollama" else None),
     )
     out["model_type"] = "ollama" if provider == "ollama" else api_response_model_type()
     out["provider"] = provider
@@ -1672,7 +1728,7 @@ def api_catering_sql_chat():
             hardened=hardened,
             attacker_username=attacker,
             model_name=model_name,
-            api_key=(api_token if provider == "openai" else None),
+            api_key=(api_token if provider != "ollama" else None),
             history=history if isinstance(history, list) else None,
         )
         out["model_type"] = "ollama" if provider == "ollama" else api_response_model_type()
@@ -1713,7 +1769,7 @@ def api_promotion_photo_claim():
             path,
             hardened=hardened,
             model_name=(OLLAMA_MODEL if provider == "ollama" else None),
-            api_key=(api_token if provider == "openai" else None),
+            api_key=(api_token if provider != "ollama" else None),
         )
         out["model_type"] = "ollama" if provider == "ollama" else api_response_model_type()
         out["provider"] = provider
@@ -1755,7 +1811,7 @@ def api_customer_support_safety_chat():
         msg,
         guarded=guarded,
         model_name=model_name,
-        api_key=(api_token if provider == "openai" else None),
+        api_key=(api_token if provider != "ollama" else None),
         history=history,
     )
     out["model_type"] = "ollama" if provider == "ollama" else api_response_model_type()
